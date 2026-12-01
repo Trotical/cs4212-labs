@@ -64,10 +64,10 @@ public:
     }
 
     glm::mat4 getPerspectiveMatrix(float aspectRatio, float zNear = 0.1f, float zFar = 100.0f) const {
-        float halfHeight = (plane_width / aspectRatio) * 0.5f;
-        float fovY = 2.0f * std::atan2(halfHeight, focal_length);
-        return glm::perspective(glm::radians(60.0f), aspectRatio, zNear, zFar);
-    }
+    float halfHeight = (plane_width / aspectRatio) * 0.5f;
+    float fovY = 2.0f * std::atan2(halfHeight, focal_length);
+    return glm::perspective(fovY, aspectRatio, zNear, zFar);
+}
 
     // Standard pinhole perspective ray generation from pixel (i, j)
     ray generateRay(int i, int j) override {
