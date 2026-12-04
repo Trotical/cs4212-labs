@@ -4,11 +4,14 @@ layout(location = 0) out vec4 fragmentColor;
 
 in vec3 fragWorldPos;
 in vec3 fragNormal;
+in vec2 vTexCoord;
 
 uniform vec3 light1Pos;
 uniform vec3 light1Intensity;
 uniform vec3 light2Pos;
 uniform vec3 light2Intensity;
+uniform sampler2D texUnit;
+uniform int useTexture;
 
 uniform vec3 camPosWorld;
 uniform vec3 diffuseColor;
@@ -67,12 +70,18 @@ void main()
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(camPosWorld - fragWorldPos);
 
-    vec3 baseDiffuse = (useGradient != 0) ? computeGradientDiffuse(N) : diffuseColor;
+    vec3 baseDiffuse;
+    if (useTexture != 0) {
+        baseDiffuse = texture(texUnit, vTexCoord).rgb;
+    } else if (useGradient != 0) {
+        baseDiffuse = computeGradientDiffuse(N);
+    } else {
+        baseDiffuse = diffuseColor;
+    }
 
-    // Small ambient floor (0.1 * baseDiffuse)
+    // Ambient + Blinn-Phong / Lambertian lighting using textured baseDiffuse
     vec3 ambient = 0.1 * baseDiffuse;
 
-    // Sum contributions from both point lights
     vec3 lighting = ambient
                   + shadePointLight(N, V, baseDiffuse, light1Pos, light1Intensity)
                   + shadePointLight(N, V, baseDiffuse, light2Pos, light2Intensity);

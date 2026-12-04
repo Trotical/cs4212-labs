@@ -17,6 +17,8 @@
 #include "GLSL.h"
 #include "camera.h"
 
+#include <png++/png.hpp>
+
 struct MeshObject {
     GLuint vao = 0;
     GLuint vbo = 0;
@@ -28,21 +30,44 @@ struct MeshObject {
     int useBlinnPhong = 0;
     int useGradient = 0;
     float reflectStrength = 0.0f;
+    GLuint textureID = 0;
+    int useTexture = 0;
 };
 
-static void appendVertex(std::vector<float>& buf, const glm::vec3& pos, const glm::vec3& norm) {
+static void appendVertex(
+    std::vector<float>& buf,
+    const glm::vec3& pos,
+    const glm::vec3& norm,
+    const glm::vec2& uv = glm::vec2(0.0f, 0.0f)
+) {
     buf.push_back(pos.x);
     buf.push_back(pos.y);
     buf.push_back(pos.z);
     buf.push_back(norm.x);
     buf.push_back(norm.y);
     buf.push_back(norm.z);
+    buf.push_back(uv.x);
+    buf.push_back(uv.y);
+}
+
+
+static std::vector<float> makeTexturedTriangleBuffer(
+    const glm::vec3& v0, const glm::vec3& v1, const glm::vec3& v2,
+    const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2
+) {
+    glm::vec3 n = glm::normalize(glm::cross(v1 - v0, v2 - v0));
+    std::vector<float> buf;
+    buf.reserve(24);
+    appendVertex(buf, v0, n, uv0);
+    appendVertex(buf, v1, n, uv1);
+    appendVertex(buf, v2, n, uv2);
+    return buf;
 }
 
 static std::vector<float> makeTriangleBuffer(const glm::vec3& v0, const glm::vec3& v1, const glm::vec3& v2) {
     glm::vec3 n = glm::normalize(glm::cross(v1 - v0, v2 - v0));
     std::vector<float> buf;
-    buf.reserve(18);
+    buf.reserve(24);
     appendVertex(buf, v0, n);
     appendVertex(buf, v1, n);
     appendVertex(buf, v2, n);
@@ -51,7 +76,7 @@ static std::vector<float> makeTriangleBuffer(const glm::vec3& v0, const glm::vec
 
 static std::vector<float> makeDiscBuffer(int segments = 36) {
     std::vector<float> buf;
-    buf.reserve(static_cast<size_t>(segments) * 3 * 6);
+    buf.reserve(static_cast<size_t>(segments) * 3 * 8);
 
     const glm::vec3 center(0.0f, 0.0f, 0.0f);
     const glm::vec3 normal(0.0f, 1.0f, 0.0f);
@@ -100,7 +125,7 @@ static std::vector<float> make3DTriangleBuffer(
     const glm::vec3& extrusionOffset
 ) {
     std::vector<float> buf;
-    buf.reserve(8 * 18);
+    buf.reserve(8 * 24);
 
     glm::vec3 centroid = (v0 + v1 + v2) / 3.0f;
 
@@ -131,6 +156,13 @@ static std::vector<float> make3DTriangleBuffer(
     return buf;
 }
 
+static glm::vec2 sphericalUV(const glm::vec3& n) {
+    const float pi = 3.14159265359f;
+    float u = 0.5f + std::atan2(n.z, n.x) / (2.0f * pi);
+    float v = 0.5f - std::asin(glm::clamp(n.y, -1.0f, 1.0f)) / pi;
+    return glm::vec2(u, v);
+}
+
 static void subdivideTri(
     std::vector<float>& buf,
     const glm::vec3& a,
@@ -142,9 +174,9 @@ static void subdivideTri(
         glm::vec3 na = glm::normalize(a);
         glm::vec3 nb = glm::normalize(b);
         glm::vec3 nc = glm::normalize(c);
-        appendVertex(buf, na, na);
-        appendVertex(buf, nb, nb);
-        appendVertex(buf, nc, nc);
+        appendVertex(buf, na, na, sphericalUV(na));
+        appendVertex(buf, nb, nb, sphericalUV(nb));
+        appendVertex(buf, nc, nc, sphericalUV(nc));
         return;
     }
 
@@ -185,7 +217,7 @@ static std::vector<float> makeUnitSphereBuffer(int subdivisions = 3) {
     };
 
     std::vector<float> buf;
-    buf.reserve(static_cast<size_t>(20) * std::pow(4, subdivisions) * 18);
+    buf.reserve(static_cast<size_t>(20) * std::pow(4, subdivisions) * 24);
     for (int i = 0; i < 20; ++i) {
         subdivideTri(buf, v[faces[i][0]], v[faces[i][1]], v[faces[i][2]], subdivisions);
     }
@@ -210,7 +242,7 @@ static std::vector<float> makeWaveGridBuffer(int gridRes = 300, float size = 8.0
     }
 
     std::vector<float> buf;
-    buf.reserve(static_cast<size_t>(gridRes) * gridRes * 6 * 6);
+    buf.reserve(static_cast<size_t>(gridRes) * gridRes * 6 * 8);
 
     for (int z = 0; z < gridRes; ++z) {
         for (int x = 0; x < gridRes; ++x) {
@@ -325,7 +357,7 @@ static std::vector<float> loadObjBuffer(const std::string& filepath) {
 
 static MeshObject createMeshFromBuffer(const std::vector<float>& buf) {
     MeshObject mesh;
-    mesh.vertexCount = static_cast<GLsizei>(buf.size() / 6);
+    mesh.vertexCount = static_cast<GLsizei>(buf.size() / 8);
 
     glGenVertexArrays(1, &mesh.vao);
     glGenBuffers(1, &mesh.vbo);
@@ -339,11 +371,19 @@ static MeshObject createMeshFromBuffer(const std::vector<float>& buf) {
         GL_STATIC_DRAW
     );
 
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), (void*)0);
+    const GLsizei stride = 8 * sizeof(GLfloat);
 
+    // location 0: position
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+
+    // location 1: normal
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), (void*)(3 * sizeof(GLfloat)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(GLfloat)));
+
+    // location 2: texCoord (u, v)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)(6 * sizeof(GLfloat)));
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -356,6 +396,41 @@ static size_t countTriangles(const std::vector<MeshObject>& objs) {
         totalVerts += static_cast<size_t>(obj.vertexCount);
     }
     return totalVerts / 3;
+}
+
+static GLuint loadTextureFromPNG(const std::string& texFilename) {
+    std::cout << "Reading texture map data from file: " << texFilename << std::endl;
+    png::image<png::rgb_pixel> texPNGImage;
+    texPNGImage.read(texFilename);
+
+    int pngWidth = static_cast<int>(texPNGImage.get_width());
+    int pngHeight = static_cast<int>(texPNGImage.get_height());
+
+    std::vector<float> texData(static_cast<size_t>(pngHeight) * pngWidth * 3);
+    size_t idx = 0;
+    for (int row = 0; row < pngHeight; ++row) {
+        for (int col = 0; col < pngWidth; ++col) {
+            png::rgb_pixel pixel = texPNGImage[pngHeight - row - 1][col];
+            texData[idx++] = pixel.red / 255.0f;
+            texData[idx++] = pixel.green / 255.0f;
+            texData[idx++] = pixel.blue / 255.0f;
+        }
+    }
+
+    GLuint texID = 0;
+    glGenTextures(1, &texID);
+    glBindTexture(GL_TEXTURE_2D, texID);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(
+        GL_TEXTURE_2D, 0, GL_RGB,
+        pngWidth, pngHeight, 0,
+        GL_RGB, GL_FLOAT, texData.data()
+    );
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return texID;
 }
 
 static void addQuad(
@@ -377,6 +452,41 @@ static void addQuad(
     objects.push_back(t1);
 
     MeshObject t2 = createMeshFromBuffer(makeTriangleBuffer(a, c, d));
+    t2.diffuse = diffuse;
+    t2.specular = specular;
+    t2.phongExp = phongExp;
+    t2.useBlinnPhong = useBlinnPhong;
+    objects.push_back(t2);
+}
+
+
+static void addTexturedQuad(
+    std::vector<MeshObject>& objects,
+    const glm::vec3& a,
+    const glm::vec3& b,
+    const glm::vec3& c,
+    const glm::vec3& d,
+    const glm::vec2& uvMin,
+    const glm::vec2& uvMax,
+    const glm::vec3& diffuse = glm::vec3(1.0f),
+    const glm::vec3& specular = glm::vec3(0.25f),
+    float phongExp = 64.0f,
+    int useBlinnPhong = 1
+) {
+    // a = bottom-left, b = bottom-right, c = top-right, d = top-left
+    glm::vec2 uvA(uvMin.x, uvMin.y);
+    glm::vec2 uvB(uvMax.x, uvMin.y);
+    glm::vec2 uvC(uvMax.x, uvMax.y);
+    glm::vec2 uvD(uvMin.x, uvMax.y);
+
+    MeshObject t1 = createMeshFromBuffer(makeTexturedTriangleBuffer(a, b, c, uvA, uvB, uvC));
+    t1.diffuse = diffuse;
+    t1.specular = specular;
+    t1.phongExp = phongExp;
+    t1.useBlinnPhong = useBlinnPhong;
+    objects.push_back(t1);
+
+    MeshObject t2 = createMeshFromBuffer(makeTexturedTriangleBuffer(a, c, d, uvA, uvC, uvD));
     t2.diffuse = diffuse;
     t2.specular = specular;
     t2.phongExp = phongExp;
@@ -709,6 +819,29 @@ static std::vector<MeshObject> buildShowcaseScene(const std::string& objPath) {
         objects.push_back(loadedModel);
     }
 
+    // Two-face texture atlas quads in Scene 2
+    // Quad 1 (left): top-left quadrant of the 2x2 atlas[cite: 3]
+    addTexturedQuad(
+    objects,
+    glm::vec3(0.45f, 0.90f, 2.8f),
+    glm::vec3(1.35f, 0.90f, 2.8f),
+    glm::vec3(1.35f, 1.80f, 2.8f),
+    glm::vec3(0.45f, 1.80f, 2.8f),
+    glm::vec2(0.02f, 0.52f),
+    glm::vec2(0.48f, 0.98f)
+);
+
+// Quad 2 (right): top-right quadrant of the 2x2 atlas
+addTexturedQuad(
+    objects,
+    glm::vec3(1.55f, 0.90f, 2.8f),
+    glm::vec3(2.45f, 0.90f, 2.8f),
+    glm::vec3(2.45f, 1.80f, 2.8f),
+    glm::vec3(1.55f, 1.80f, 2.8f),
+    glm::vec2(0.52f, 0.52f),
+    glm::vec2(0.98f, 0.98f)
+);
+
     return objects;
 }
 
@@ -804,6 +937,21 @@ int main(void)
     GLint useBlinnPhongID   = shader.createUniform("useBlinnPhong");
     GLint useGradientID     = shader.createUniform("useGradient");
     GLint reflectStrengthID = shader.createUniform("reflectStrength");
+    GLint texUnitID         = shader.createUniform("texUnit");
+    GLint useTextureID      = shader.createUniform("useTexture");
+
+    GLuint texMapID = loadTextureFromPNG("textureMap.png");
+
+    GLuint texAtlasID = loadTextureFromPNG("textureAtlas.png");
+
+    // Assign atlas texture to the two separate atlas quads at the end of scene2
+    if (scene2.size() >= 4) {
+        for (size_t i = scene2.size() - 4; i < scene2.size(); ++i) {
+            scene2[i].textureID = texAtlasID;
+            scene2[i].useTexture = 1;
+            scene2[i].useBlinnPhong = 1;
+        }
+    }
 
     glm::vec3 light1Pos(5.0f, 8.0f, 6.0f);
     glm::vec3 light1Intensity(1.0f, 1.0f, 1.0f);
@@ -813,6 +961,14 @@ int main(void)
     double startFrameTime = glfwGetTime();
     double fpsTimer = startFrameTime;
     int frameCount = 0;
+
+    // Texture gradSphere in scene1 (built right before the 5 floor shadows)
+    if (scene1.size() >= 6) {
+        MeshObject& targetSphere = scene1[scene1.size() - 6];
+        targetSphere.textureID = texMapID;
+        targetSphere.useTexture = 1;
+        targetSphere.useBlinnPhong = 1;
+    }
 
     while (!glfwWindowShouldClose(window))
     {
@@ -889,9 +1045,9 @@ int main(void)
             (activeScene == 1) ? scene1 : scene2;
 
         if (activeScene == 2) {
-            glClearColor(0.55f, 0.78f, 0.96f, 1.0f); // Light blue background for Scene 2
+            glClearColor(0.55f, 0.78f, 0.96f, 1.0f);
         } else {
-            glClearColor(0.20f, 0.25f, 0.30f, 1.0f); // Slate grey background for Scene 1
+            glClearColor(0.20f, 0.25f, 0.30f, 1.0f);
         }
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -907,9 +1063,10 @@ int main(void)
         glUniform3fv(camPosID, 1, glm::value_ptr(cam.origin));
 
         for (const auto& obj : currentObjects) {
-            glm::mat4 normalMatrix = glm::transpose(glm::inverse(obj.modelMatrix));
+            glm::mat4 normalMat = glm::transpose(glm::inverse(obj.modelMatrix));
+
             glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(obj.modelMatrix));
-            glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(normalMatrix));
+            glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(normalMat));
             glUniform3fv(diffuseColorID, 1, glm::value_ptr(obj.diffuse));
             glUniform3fv(specularColorID, 1, glm::value_ptr(obj.specular));
             glUniform1f(phongExpID, obj.phongExp);
@@ -917,11 +1074,24 @@ int main(void)
             glUniform1i(useGradientID, obj.useGradient);
             glUniform1f(reflectStrengthID, obj.reflectStrength);
 
+            glUniform1i(useTextureID, obj.useTexture);
+            if (obj.useTexture != 0 && obj.textureID != 0) {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, obj.textureID);
+                glUniform1i(texUnitID, 0);
+            } else {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, 0);
+            }
+
             glBindVertexArray(obj.vao);
             glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount);
         }
 
         glBindVertexArray(0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
