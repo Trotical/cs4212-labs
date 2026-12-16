@@ -14,5 +14,8 @@ struct MeshObject {
     float phongExp = 32.0f;
     int useBlinnPhong = 0;
     int useGradient = 0;
+    int useTexture = 0;
+    GLuint textureID = 0;
     float reflectStrength = 0.0f;
+    float emissive = 0.0f;
 };

@@ -11,6 +11,9 @@ add_executable(glfwExample
 
 add_executable(swordViewer
     sword_main.cpp
+    textureLoader.cpp
+    textureLoader.h
+    stb_image.h
     mesh_object.h
     sword_mesh.h
     sword_mesh.cpp
@@ -24,6 +27,16 @@ add_custom_command(TARGET swordViewer POST_BUILD
         "${CMAKE_SOURCE_DIR}/fragmentShader_scene.glsl"
         "$<TARGET_FILE_DIR:swordViewer>"
 )
+
+# Optional: copy texture images next to the executable if kept in CMAKE_SOURCE_DIR
+# file(GLOB SCENE_TEXTURES "${CMAKE_SOURCE_DIR}/*.jpg" "${CMAKE_SOURCE_DIR}/*.png")
+# if(SCENE_TEXTURES)
+#     add_custom_command(TARGET swordViewer POST_BUILD
+#         COMMAND ${CMAKE_COMMAND} -E copy_if_different
+#             ${SCENE_TEXTURES}
+#             "$<TARGET_FILE_DIR:swordViewer>"
+#     )
+# endif()
 
 set(COMMON_LIBS
     GLEW::GLEW
